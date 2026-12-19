@@ -1,0 +1,180 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default deny all reads and writes
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 128 &&
+             id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidConversation(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             data.lastMessagePreview is string &&
+             data.lastMessagePreview.size() <= 240 &&
+             data.messageCount is int &&
+             data.messageCount >= 0 &&
+             data.messageCount <= 10000;
+    }
+
+    function isValidVideoMap(video) {
+      return video is map &&
+             video.keys().hasAll(['videoId', 'title', 'channelName', 'duration', 'thumbnailUrl', 'videoUrl']) &&
+             video.keys().hasOnly(['videoId', 'title', 'channelName', 'duration', 'thumbnailUrl', 'videoUrl']) &&
+             video.videoId is string &&
+             video.videoId.matches('^[a-zA-Z0-9_\\-]{11}$') &&
+             video.title is string && video.title.size() <= 300 &&
+             video.channelName is string && video.channelName.size() <= 200 &&
+             video.duration is string && video.duration.size() <= 40 &&
+             video.thumbnailUrl is string &&
+             video.thumbnailUrl.size() <= 500 &&
+             video.thumbnailUrl.matches('^https://i\\.ytimg\\.com/vi/.+') &&
+             video.videoUrl is string &&
+             video.videoUrl.size() <= 500 &&
+             video.videoUrl == 'https://www.youtube.com/watch?v=' + video.videoId;
+    }
+
+    function isValidSourceMap(source) {
+      return source is map &&
+             source.keys().hasAll(['title', 'url', 'domain']) &&
+             source.keys().hasOnly(['title', 'url', 'domain']) &&
+             source.title is string && source.title.size() >= 1 && source.title.size() <= 240 &&
+             source.url is string && source.url.size() >= 10 && source.url.size() <= 1200 &&
+             source.url.matches('^https://.+') &&
+             source.domain is string && source.domain.size() <= 120;
+    }
+
+    function isValidMessage(data, userId, conversationId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.conversationId is string &&
+             data.conversationId == conversationId &&
+             data.role in ['user', 'assistant'] &&
+             data.content is string &&
+             data.content.size() >= 1 &&
+             data.content.size() <= 32000 &&
+             data.videos is list &&
+             data.videos.size() <= 5 &&
+             (data.videos.size() == 0 || (
+               isValidVideoMap(data.videos[0]) &&
+               (data.videos.size() < 2 || isValidVideoMap(data.videos[1])) &&
+               (data.videos.size() < 3 || isValidVideoMap(data.videos[2])) &&
+               (data.videos.size() < 4 || isValidVideoMap(data.videos[3])) &&
+               (data.videos.size() < 5 || isValidVideoMap(data.videos[4]))
+             )) &&
+             data.sources is list &&
+             data.sources.size() <= 5 &&
+             (data.sources.size() == 0 || (
+               isValidSourceMap(data.sources[0]) &&
+               (data.sources.size() < 2 || isValidSourceMap(data.sources[1])) &&
+               (data.sources.size() < 3 || isValidSourceMap(data.sources[2])) &&
+               (data.sources.size() < 4 || isValidSourceMap(data.sources[3])) &&
+               (data.sources.size() < 5 || isValidSourceMap(data.sources[4]))
+             ));
+    }
+
+    // Explicitly lock down user profile role docs, admin panels, and audit logs from client SDKs.
+    // Backend Admin SDK services bypass security rules when administrative access is required.
+    match /users/{userId} {
+      allow read, write: if false;
+    }
+
+    match /admins/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /admin/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /auditLogs/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /audit_logs/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/conversations/{conversationId} {
+      allow get: if isOwner(userId) && isValidId(conversationId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(conversationId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt']) &&
+                       isValidConversation(incoming(), userId) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time;
+
+      allow update: if isOwner(userId) &&
+                       isValidId(conversationId) &&
+                       isValidConversation(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessagePreview', 'messageCount', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(conversationId);
+
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+        allow list: if isOwner(userId) && isValidId(conversationId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         isValidId(messageId) &&
+                         existsAfter(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId)) &&
+                         incoming().keys().hasAll(['userId', 'conversationId', 'role', 'content', 'videos', 'sources', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'conversationId', 'role', 'content', 'videos', 'sources', 'createdAt', 'updatedAt']) &&
+                         isValidMessage(incoming(), userId, conversationId) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time;
+
+        allow update: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         isValidId(messageId) &&
+                         isValidMessage(incoming(), userId, conversationId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().conversationId == existing().conversationId &&
+                         incoming().role == existing().role &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['content', 'videos', 'sources', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+      }
+    }
+  }
+}

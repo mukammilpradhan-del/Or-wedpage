@@ -1,0 +1,6 @@
+{
+  "name": "Deen Sathi",
+  "description": "A serene, minimal Islamic AI assistant with authentic Quran and Hadith references and curated YouTube educational video recommendations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
